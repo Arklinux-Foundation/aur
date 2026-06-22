@@ -1,0 +1,104 @@
+pkgname=ark-system-tweaks
+pkgver=1.0.0
+pkgrel=19
+pkgdesc="System configuration and tweaks for Ark Linux"
+arch=('any')
+license=('MIT')
+
+package() {
+  # 1. OSTree prepare-root config
+  install -Dm644 /dev/null "$pkgdir/etc/ostree/prepare-root.conf"
+  echo '[sysroot]' > "$pkgdir/etc/ostree/prepare-root.conf"
+
+  # 2. System tweaks hook (for plymouth and os-release)
+  install -Dm644 /dev/null "$pkgdir/usr/share/libalpm/hooks/99-ark-system-tweaks.hook"
+  cat <<EOF > "$pkgdir/usr/share/libalpm/hooks/99-ark-system-tweaks.hook"
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = filesystem
+Target = plymouth
+Target = ark-system-tweaks
+
+[Action]
+Description = Applying Ark Linux system tweaks...
+When = PostTransaction
+Exec = /usr/bin/bash -c "sed -i 's/Theme=spinner/Theme=bgrt/' /etc/plymouth/plymouthd.conf 2>/dev/null || true; sed -i 's/VERSION_ID=.*/VERSION_ID=\"rolling\"/' /usr/lib/os-release 2>/dev/null || true"
+EOF
+
+  # 3. Emergency service override
+  install -Dm644 /dev/null "$pkgdir/etc/systemd/system/emergency.service.d/override.conf"
+  echo -e "[Service]\nEnvironment=SYSTEMD_SULOGIN_FORCE=1" > "$pkgdir/etc/systemd/system/emergency.service.d/override.conf"
+
+  # 4. Silent boot kargs
+  install -Dm644 /dev/null "$pkgdir/usr/lib/bootc/kargs.d/01-silent-boot.toml"
+  echo 'kargs = ["quiet", "splash", "loglevel=3", "rd.udev.log_priority=3", "vt.global_cursor_default=0", "boot.shell_on_fail=1"]' > "$pkgdir/usr/lib/bootc/kargs.d/01-silent-boot.toml"
+
+  # 4b. Serial console kargs (QEMU/virt console)
+  install -Dm644 /dev/null "$pkgdir/usr/lib/bootc/kargs.d/02-console-serial.toml"
+  echo 'kargs = ["console=ttyS0,115200"]' > "$pkgdir/usr/lib/bootc/kargs.d/02-console-serial.toml"
+
+  # 5. Sudoers wheel group
+  install -Dm644 /dev/null "$pkgdir/etc/sudoers.d/10-ark-wheel"
+  cat <<'EOF' > "$pkgdir/etc/sudoers.d/10-ark-wheel"
+%wheel ALL=(ALL:ALL) NOPASSWD: ALL
+EOF
+
+  # 6. Polkit wheel rule
+  install -Dm644 /dev/null "$pkgdir/etc/polkit-1/rules.d/10-ark-wheel.rules"
+  cat <<'EOF' > "$pkgdir/etc/polkit-1/rules.d/10-ark-wheel.rules"
+polkit.addRule(function(action, subject) {
+  if (subject.isInGroup("wheel")) {
+    return polkit.Result.YES;
+  }
+});
+EOF
+
+  # 7. GSchema override (theme + app folders)
+  install -Dm644 /dev/null "$pkgdir/usr/share/glib-2.0/schemas/99-ark-theme.gschema.override"
+  cat <<'EOF' > "$pkgdir/usr/share/glib-2.0/schemas/99-ark-theme.gschema.override"
+[org.gnome.desktop.interface]
+icon-theme='MoreWaita'
+
+[org.gnome.desktop.app-folders]
+folder-children=['System', 'Utilities', 'Containers']
+
+[org.gnome.desktop.app-folders.folder:/org/gnome/desktop/app-folders/folders/Containers/]
+name='Containers'
+translate=true
+categories=['Distrobox']
+
+[org.gnome.desktop.app-folders.folder:/org/gnome/desktop/app-folders/folders/System/]
+name='System'
+translate=true
+apps=['org.gnome.Settings.desktop', 'com.zamkara.alga.desktop', 'gnome-system-monitor.desktop']
+
+[org.gnome.desktop.app-folders.folder:/org/gnome/desktop/app-folders/folders/Utilities/]
+name='Utilities'
+translate=true
+apps=['org.gnome.Console.desktop', 'com.ranfdev.DistroShelf.desktop', 'org.gnome.DejaDup.desktop', 'org.gnome.FileRoller.desktop', 'org.gnome.fonts.desktop', 'org.gnome.Loupe.desktop', 'org.gnome.seahorse.Application.desktop']
+EOF
+  # 8. bootupd symlinks
+  install -d "$pkgdir/usr/bin"
+  ln -s /usr/libexec/bootupd "$pkgdir/usr/bin/bootupd"
+
+  # 9. Compile and package all UTF-8 locales
+  # NOTE: do NOT ship /etc/locale.gen — it is owned by glibc and would conflict.
+  # Use a temp copy for compilation only; ship only the compiled locale-archive.
+  mkdir -p "$pkgdir/usr/lib/locale"
+  cp /etc/locale.gen /tmp/ark-locale-build.gen
+  sed -i 's/^#\(.*UTF-8.*\)/\1/' /tmp/ark-locale-build.gen
+  sed -i '/@/s/^/#/' /tmp/ark-locale-build.gen
+
+  echo "Pre-compiling all UTF-8 locales into package..."
+  grep -v '^#' /tmp/ark-locale-build.gen | while read -r line; do
+    if [ -n "$line" ]; then
+      locale=$(echo "$line" | awk '{print $1}')
+      charmap=$(echo "$line" | awk '{print $2}')
+      localedef -i "${locale%.*}" -f "$charmap" --alias /usr/share/locale/locale.alias "$pkgdir/usr/lib/locale/locale-archive" || true
+    fi
+  done
+  rm -f /tmp/ark-locale-build.gen
+
+}
